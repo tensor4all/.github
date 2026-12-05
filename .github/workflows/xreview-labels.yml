@@ -1,0 +1,49 @@
+# One verdict per head, for everyone: a human, a bot, and an agent all post their review the same way, so the labels are
+# kept by GitHub itself rather than by whoever remembers. A verdict at the current head answers `xreview:requested`
+# (a change request answers it as much as an approval), and `xreview:done` means "approved at this head".
+#
+# Called by a repository with:
+#   on: {pull_request_review: {types: [submitted, dismissed]}, issue_comment: {types: [created, edited]}}
+#   jobs: {labels: {uses: tensor4all/.github/.github/workflows/xreview-labels.yml@main}}
+name: xreview labels
+on:
+  workflow_call:
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+jobs:
+  labels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const isReview = context.eventName === "pull_request_review";
+            const pr = isReview ? context.payload.pull_request : context.payload.issue;
+            if (!pr) return;
+            const isPr = isReview || !!context.payload.issue.pull_request;
+            if (!isPr) return;
+            const number = pr.number;
+            const body = String((isReview ? context.payload.review.body : context.payload.comment.body) || "");
+            const { owner, repo } = context.repo;
+            const labels = (await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number })).data.map((l) => l.name);
+            if (!labels.includes("xreview:requested") && !labels.includes("xreview:done")) {
+              console.log("no xreview label on this PR: nothing to keep");
+              return;
+            }
+            const fresh = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            const head = fresh.data.head.sha;
+            const verdict = /\bVERDICT\s*:\s*(APPROVE|REJECT|CHANGES_REQUESTED)\b/i.exec(body);
+            if (!verdict) { console.log("no verdict in this body"); return; }
+            const named = (body.match(/\b[0-9a-f]{7,40}\b/gi) || []).map((s) => s.toLowerCase());
+            // A verdict that names a head is about that head; one that names none is about the head at the time it was written.
+            const namesHead = named.length > 0;
+            const aboutHead = !namesHead || named.some((s) => head.toLowerCase().startsWith(s.slice(0, 12)));
+            if (namesHead && !aboutHead) { console.log(`verdict names another head than ${head.slice(0, 8)}: labels untouched`); return; }
+            const kind = verdict[1].toUpperCase();
+            console.log(`verdict ${kind} at ${head.slice(0, 8)}: requested answered, done=${kind === "APPROVE"}`);
+            const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
+            const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
+            await remove("xreview:requested");
+            if (kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
