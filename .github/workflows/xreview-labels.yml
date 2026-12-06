@@ -12,6 +12,7 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
+  checks: write
 jobs:
   labels:
     runs-on: ubuntu-latest
@@ -43,7 +44,17 @@ jobs:
             if (namesHead && !aboutHead) { console.log(`verdict names another head than ${head.slice(0, 8)}: labels untouched`); return; }
             const kind = verdict[1].toUpperCase();
             console.log(`verdict ${kind} at ${head.slice(0, 8)}: requested answered, done=${kind === "APPROVE"}`);
+            const publishCheck = async (sha, approved) => {
+              const summary = approved
+                ? `An approval at ${sha.slice(0, 8)} exists: the merge gate is open.`
+                : `No approval at ${sha.slice(0, 8)}: ${kind === "APPROVE" ? "" : "the verdict was " + kind + ". "}A different provider must approve this head before it merges.`;
+              await github.rest.checks.create({ owner, repo, name: "verdict at head", head_sha: sha, status: "completed",
+                conclusion: approved ? "success" : "failure", output: { title: approved ? "approved at this head" : "not approved at this head", summary } });
+            };
             const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
             const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
             await remove("xreview:requested");
             if (kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
+            // The same rule as a check on the head, so a repository can require it: no APPROVE at this head, no merge —
+            // for a person who merges by hand exactly as for an agent.
+            await publishCheck(head, kind === "APPROVE");
