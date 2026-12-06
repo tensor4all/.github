@@ -1,9 +1,16 @@
-# One verdict per head, for everyone: a human, a bot, and an agent all post their review the same way, so the labels are
-# kept by GitHub itself rather than by whoever remembers. A verdict at the current head answers `xreview:requested`
-# (a change request answers it as much as an approval), and `xreview:done` means "approved at this head".
+# One verdict per head, for everyone: a human, a bot and an agent all post their review the same way, so the labels and
+# the merge gate are kept by GitHub rather than by whoever remembers.
+#
+#  - a verdict at the current head answers `xreview:requested` (a change request answers it as much as an approval);
+#  - `xreview:done` means "approved at this head"; a change request removes it;
+#  - the same rule is published as a check run `verdict at head` on the head commit, so a repository can require it:
+#    no approval at the head, no merge — for a person merging by hand exactly as for an agent.
 #
 # Called by a repository with:
-#   on: {pull_request_review: {types: [submitted, dismissed]}, issue_comment: {types: [created, edited]}}
+#   on:
+#     pull_request: {types: [opened, synchronize, reopened, ready_for_review]}
+#     pull_request_review: {types: [submitted, dismissed]}
+#     issue_comment: {types: [created, edited]}
 #   jobs: {labels: {uses: tensor4all/.github/.github/workflows/xreview-labels.yml@main}}
 name: xreview labels
 on:
@@ -20,41 +27,44 @@ jobs:
       - uses: actions/github-script@v7
         with:
           script: |
-            const isReview = context.eventName === "pull_request_review";
-            const pr = isReview ? context.payload.pull_request : context.payload.issue;
-            if (!pr) return;
-            const isPr = isReview || !!context.payload.issue.pull_request;
-            if (!isPr) return;
-            const number = pr.number;
-            const body = String((isReview ? context.payload.review.body : context.payload.comment.body) || "");
             const { owner, repo } = context.repo;
-            const labels = (await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number })).data.map((l) => l.name);
-            if (!labels.includes("xreview:requested") && !labels.includes("xreview:done")) {
-              console.log("no xreview label on this PR: nothing to keep");
-              return;
-            }
-            const fresh = await github.rest.pulls.get({ owner, repo, pull_number: number });
-            const head = fresh.data.head.sha;
-            const verdict = /\bVERDICT\s*:\s*(APPROVE|REJECT|CHANGES_REQUESTED)\b/i.exec(body);
-            if (!verdict) { console.log("no verdict in this body"); return; }
-            const named = (body.match(/\b[0-9a-f]{7,40}\b/gi) || []).map((s) => s.toLowerCase());
-            // A verdict that names a head is about that head; one that names none is about the head at the time it was written.
-            const namesHead = named.length > 0;
-            const aboutHead = !namesHead || named.some((s) => head.toLowerCase().startsWith(s.slice(0, 12)));
-            if (namesHead && !aboutHead) { console.log(`verdict names another head than ${head.slice(0, 8)}: labels untouched`); return; }
-            const kind = verdict[1].toUpperCase();
-            console.log(`verdict ${kind} at ${head.slice(0, 8)}: requested answered, done=${kind === "APPROVE"}`);
-            const publishCheck = async (sha, approved) => {
-              const summary = approved
-                ? `An approval at ${sha.slice(0, 8)} exists: the merge gate is open.`
-                : `No approval at ${sha.slice(0, 8)}: ${kind === "APPROVE" ? "" : "the verdict was " + kind + ". "}A different provider must approve this head before it merges.`;
-              await github.rest.checks.create({ owner, repo, name: "verdict at head", head_sha: sha, status: "completed",
-                conclusion: approved ? "success" : "failure", output: { title: approved ? "approved at this head" : "not approved at this head", summary } });
+            const p = context.payload;
+            const pr = p.pull_request || (p.issue && p.issue.pull_request ? p.issue : null);
+            if (!pr) { console.log("not a pull request"); return; }
+            const number = pr.number;
+            const { data: fresh } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            const head = fresh.head.sha;
+            const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
+            const names = labels.map((l) => l.name);
+            const manages = names.includes("xreview:requested") || names.includes("xreview:done");
+            const isVerdict = (text) => /\bVERDICT\s*:\s*(APPROVE|REJECT|CHANGES_REQUESTED)\b/i.exec(String(text || ""));
+            const aboutHead = (text) => {
+              const hexes = (String(text || "").match(/\b[0-9a-f]{7,40}\b/gi) || []).map((s) => s.toLowerCase());
+              // A verdict that names a head is about that head; one that names none is about the head at the time it was written.
+              return hexes.length === 0 || hexes.some((s) => head.toLowerCase().startsWith(s.slice(0, 12)));
             };
-            const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
-            const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
-            await remove("xreview:requested");
-            if (kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
-            // The same rule as a check on the head, so a repository can require it: no APPROVE at this head, no merge —
-            // for a person who merges by hand exactly as for an agent.
-            await publishCheck(head, kind === "APPROVE");
+            // The state, not the event: what approvals exist at this head right now.
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
+            const approvedComment = comments.some((c) => { const v = isVerdict(c.body); return v && v[1].toUpperCase() === "APPROVE" && aboutHead(c.body); });
+            const approvedReview = reviews.some((r) => r.commit_id === head && (r.state === "APPROVED" || (isVerdict(r.body) || [])[1]?.toUpperCase() === "APPROVE"));
+            const approved = approvedComment || approvedReview;
+            const lastVerdict = [...comments.map((c) => ({ at: c.created_at, v: isVerdict(c.body) })), ...reviews.map((r) => ({ at: r.submitted_at, v: isVerdict(r.body) }))]
+              .filter((x) => x.v && aboutHead(x.v.input)).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+            const kind = approved ? "APPROVE" : (lastVerdict ? lastVerdict.v[1].toUpperCase() : null);
+            console.log(`#${number} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
+            if (manages && kind) {
+              const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
+              const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
+              await remove("xreview:requested");
+              if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
+            }
+            if (manages || kind) {
+              await github.rest.checks.create({ owner, repo, name: "verdict at head", head_sha: head, status: "completed",
+                conclusion: approved ? "success" : "failure",
+                output: {
+                  title: approved ? "approved at this head" : "not approved at this head",
+                  summary: approved ? `An APPROVE verdict at ${head.slice(0, 8)} exists: the merge gate is open.`
+                    : `No APPROVE verdict at ${head.slice(0, 8)}${kind ? ` (the last verdict was ${kind})` : ""}. A different provider must approve this head before it merges.`,
+                } });
+            }
