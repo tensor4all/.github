@@ -6,9 +6,15 @@
 #  - the same rule is published as a check run `verdict at head` on the head commit, so a repository can require it:
 #    no approval at the head, no merge — for a person merging by hand exactly as for an agent.
 #
+# Consumers must use base-repository context for PR events: pull_request_target instead of pull_request,
+# keeping pull_request_review and issue_comment. A fork's pull_request token is read-only, so writing
+# the `verdict at head` check run fails with 403 (colmat-rs#370). This is safe because this workflow never
+# checks out or executes PR content: it reads the head via pulls.get and only writes labels and check runs.
+#
+# Fork-safe caller: base context, no checkout, head via pulls.get.
 # Called by a repository with:
 #   on:
-#     pull_request: {types: [opened, synchronize, reopened, ready_for_review]}
+#     pull_request_target: {types: [opened, synchronize, reopened, ready_for_review]}
 #     pull_request_review: {types: [submitted, dismissed]}
 #     issue_comment: {types: [created, edited]}
 #   jobs: {labels: {uses: tensor4all/.github/.github/workflows/xreview-labels.yml@main}}
