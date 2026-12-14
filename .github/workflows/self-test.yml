@@ -24,6 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Xreview verdict cases
+        run: node scripts/test_xreview_labels.js
+
       - name: Checker cases
         run: python3 scripts/test_check_pr_body.py
 
