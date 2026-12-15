@@ -72,6 +72,7 @@ jobs:
                 .map((para) => para.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, "[code]"))
                 .join("\n\n");
             };
+            // Canonical form is line-start literal `Verdict: ...`; bold and uppercase variants remain accepted for backward compatibility with existing comments.
             const verdictRe = /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES_REQUESTED)\b[^\n]*/gim;
             const verdictsOf = (text) => [...stripFencedBlocks(text).matchAll(verdictRe)];
             // Only the verdict line can name its head, never unrelated prose, examples, or an ambiguous multi-SHA line.
