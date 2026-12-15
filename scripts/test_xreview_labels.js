@@ -79,11 +79,20 @@ async function check(name, body, expected, {
     ['inline triple ticks do not open fence', `\u0060\u0060\u0060example\u0060\u0060\u0060\n${verdict}`, true],
     ['bold verdict', `**Verdict**: **APPROVE** ${head}`, true],
     ['uppercase SHA', `Verdict: APPROVE ${head.toUpperCase()}`, true],
+    ['4-space indented verdict', `    ${verdict}`, false],
+    ['missing SHA CHANGES_REQUESTED', 'Verdict: CHANGES_REQUESTED blocking 2', false],
+    ['block quote uppercase VERDICT', `> VERDICT: APPROVE ${head}`, false],
+    ['fenced uppercase VERDICT', `\u0060\u0060\u0060\nVERDICT: APPROVE ${head}\n\u0060\u0060\u0060`, false],
   ];
   for (const [name, body, expected] of cases) await check(name, body, expected);
   let total = cases.length;
   for (const args of [
     ['old verdict cannot satisfy later head', verdict, false, { currentHead: other }],
+    ['comment CHANGES_REQUESTED with blocking count updates labels and summary', `Verdict: CHANGES_REQUESTED ${head} blocking 2`, false, {
+      labels: ['xreview:requested', 'xreview:done'],
+      expectRemoved: ['xreview:requested', 'xreview:done'],
+      expectSummary: '(the last verdict was CHANGES_REQUESTED)',
+    }],
     ['later REJECT in same comment overrides earlier APPROVE', `${verdict}\nVerdict: REJECT ${head}`, false, {
       labels: ['xreview:requested', 'xreview:done'],
       expectRemoved: ['xreview:requested', 'xreview:done'],
