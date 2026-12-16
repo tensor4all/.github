@@ -82,11 +82,15 @@ jobs:
               const hexes = String(text || "").match(/\b[0-9a-f]{40}\b/gi) || [];
               return hexes.length > 0 && hexes.every((s) => s.toLowerCase() === head.toLowerCase());
             };
+            // Four rules for a comment verdict line: (1) it starts with the VERDICT token, not prose;
+            // (2) it names a full 40-hex head SHA on the same line (aboutHead); (3) fenced lines and
+            // (4) quoted lines never count (both removed by stripFencedBlocks).
+            const verdictAtHead = (body) => verdictsOf(body).filter((m) => aboutHead(m[0])).pop() || null;
             // The state, not the event: what approvals exist at this head right now.
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
             const commentVerdicts = comments.map((c) => {
-              const v = verdictsOf(c.body).filter((m) => aboutHead(m[0])).pop();
+              const v = verdictAtHead(c.body);
               return v ? { at: c.created_at, kind: v[1].toUpperCase() } : null;
             }).filter(Boolean);
             const reviewVerdicts = reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
