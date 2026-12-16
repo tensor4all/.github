@@ -88,6 +88,12 @@ async function check(name, body, expected, {
     ['review claim at head is not a verdict', claim, false],
     ['review claim with an extension line is not a verdict', `${claim}\nProgress: 3 of 5 files read; extended until 2026-01-01T01:00Z`, false],
     ['claim line left above the verdict still counts', `${claim}\n\n${verdict}`, true],
+    ['rule missing SHA: APPROVE line with no SHA', 'Verdict: APPROVE', false],
+    ['rule missing SHA: CHANGES_REQUESTED line with only a short SHA', `Verdict: CHANGES_REQUESTED ${head.slice(0, 39)}`, false],
+    ['rule embedded token: VERDICT line after prose prefix', `Example wording before ${verdict}`, false],
+    ['rule embedded token: bare APPROVE token with SHA in prose', `We should APPROVE ${head}`, false],
+    ['rule fenced: backtick fence with APPROVE line', `\u0060\u0060\u0060\n${verdict}\n\u0060\u0060\u0060`, false],
+    ['rule quoted: indented block quote with APPROVE line', `   > ${verdict}`, false],
   ];
   for (const [name, body, expected] of cases) await check(name, body, expected);
   let total = cases.length;
