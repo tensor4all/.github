@@ -9,6 +9,8 @@ const run = new (Object.getPrototypeOf(async function () {}).constructor)('githu
 const head = '0123456789abcdef0123456789abcdef01234567';
 const other = head.slice(0, 39) + '8';
 const verdict = `Verdict: APPROVE ${head}`;
+// A review claim (tensor4all-agent-rules#48): one comment, posted before the review and later edited into the verdict.
+const claim = `Review in progress at ${head} — Model: example/model — until 2026-01-01T00:30Z`;
 
 async function check(name, body, expected, {
   reviews = [],
@@ -83,6 +85,9 @@ async function check(name, body, expected, {
     ['missing SHA CHANGES_REQUESTED', 'Verdict: CHANGES_REQUESTED blocking 2', false],
     ['block quote uppercase VERDICT', `> VERDICT: APPROVE ${head}`, false],
     ['fenced uppercase VERDICT', `\u0060\u0060\u0060\nVERDICT: APPROVE ${head}\n\u0060\u0060\u0060`, false],
+    ['review claim at head is not a verdict', claim, false],
+    ['review claim with an extension line is not a verdict', `${claim}\nProgress: 3 of 5 files read; extended until 2026-01-01T01:00Z`, false],
+    ['claim line left above the verdict still counts', `${claim}\n\n${verdict}`, true],
   ];
   for (const [name, body, expected] of cases) await check(name, body, expected);
   let total = cases.length;
@@ -124,6 +129,10 @@ async function check(name, body, expected, {
     ['pending review with Verdict APPROVE body is ignored', '', false, {
       reviews: [{ commit_id: head, state: 'PENDING', body: 'Verdict: APPROVE', submitted_at: '2026-01-01T00:00:00Z' }],
     }],
+    ['a later review claim does not withdraw an approval at head', [
+      { body: verdict, created_at: '2026-01-01T00:00:00Z' },
+      { body: claim, created_at: '2026-01-02T00:00:00Z' },
+    ], true],
     ['existing approval precedence', [
       { body: verdict, created_at: '2026-01-01T00:00:00Z' },
       { body: `Verdict: REJECT ${head}`, created_at: '2026-01-02T00:00:00Z' },
