@@ -17,9 +17,9 @@ async function check(name, body, expected, {
   currentHead = head,
   labels = ['xreview:requested'],
   expectRemoved = expected ? ['xreview:requested'] : [],
-  expectSummary = null,
+  expectVerdict = expected ? 'APPROVE' : 'No verdict',
 } = {}) {
-  const checks = [];
+  const statuses = [];
   const added = [];
   const removed = [];
   const github = {
@@ -31,23 +31,19 @@ async function check(name, body, expected, {
         addLabels: async (args) => added.push(...args.labels),
         removeLabel: async (args) => removed.push(args.name),
       },
-      checks: { create: async (args) => checks.push(args) },
+      repos: { createCommitStatus: async (args) => statuses.push(args) },
     },
     paginate: async (method) => method === 'comments'
       ? (Array.isArray(body) ? body : [{ body, created_at: '2026-01-01T00:00:00Z' }]) : reviews,
   };
   await run(github, { repo: { owner: 'example', repo: 'example' }, payload: { pull_request: { number: 1 } } });
-  assert.equal(checks.length, 1, name);
-  assert.equal(checks[0].head_sha, currentHead, name);
-  assert.equal(checks[0].conclusion, expected ? 'success' : 'failure', name);
+  assert.equal(statuses.length, 1, name);
+  assert.equal(statuses[0].sha, currentHead, name);
+  assert.equal(statuses[0].context, 'verdict at head', name);
+  assert.equal(statuses[0].state, expected ? 'success' : 'failure', name);
+  assert.equal(statuses[0].description, `${expectVerdict} at ${currentHead}`, name);
   assert.equal(added.includes('xreview:done'), expected, name);
   assert.deepEqual(removed, expectRemoved, name);
-  const summary = checks[0].output.summary;
-  if (expectSummary !== null) {
-    assert.ok(summary.includes(expectSummary), `${name}: expected summary to include ${JSON.stringify(expectSummary)}, got ${JSON.stringify(summary)}`);
-  } else if (!expected) {
-    assert.ok(!summary.includes('the last verdict was'), `${name}: unexpected lastVerdict in summary: ${summary}`);
-  }
   console.log(`PASS ${name}`);
 }
 
@@ -99,30 +95,30 @@ async function check(name, body, expected, {
   let total = cases.length;
   for (const args of [
     ['old verdict cannot satisfy later head', verdict, false, { currentHead: other }],
-    ['comment CHANGES_REQUESTED with blocking count updates labels and summary', `Verdict: CHANGES_REQUESTED ${head} blocking 2`, false, {
+    ['comment CHANGES_REQUESTED with blocking count updates labels and status', `Verdict: CHANGES_REQUESTED ${head} blocking 2`, false, {
       labels: ['xreview:requested', 'xreview:done'],
       expectRemoved: ['xreview:requested', 'xreview:done'],
-      expectSummary: '(the last verdict was CHANGES_REQUESTED)',
+      expectVerdict: 'CHANGES_REQUESTED',
     }],
     ['later REJECT in same comment overrides earlier APPROVE', `${verdict}\nVerdict: REJECT ${head}`, false, {
       labels: ['xreview:requested', 'xreview:done'],
       expectRemoved: ['xreview:requested', 'xreview:done'],
-      expectSummary: '(the last verdict was REJECT)',
+      expectVerdict: 'REJECT',
     }],
     ['native approval remains commit-bound', '', true, { reviews: [{ commit_id: head, state: 'APPROVED' }] }],
     ['old native approval fails', '', false, { reviews: [{ commit_id: other, state: 'APPROVED' }] }],
     ['review-body verdict remains commit-bound', '', true, { reviews: [{ commit_id: head, state: 'COMMENTED', body: 'Verdict: APPROVE' }] }],
-    ['commit-bound CHANGES_REQUESTED review without SHA updates labels and summary', '', false, {
+    ['commit-bound CHANGES_REQUESTED review without SHA updates labels and status', '', false, {
       reviews: [{ commit_id: head, state: 'COMMENTED', body: 'Verdict: CHANGES_REQUESTED', submitted_at: '2026-01-01T00:00:00Z' }],
       labels: ['xreview:requested', 'xreview:done'],
       expectRemoved: ['xreview:requested', 'xreview:done'],
-      expectSummary: '(the last verdict was CHANGES_REQUESTED)',
+      expectVerdict: 'CHANGES_REQUESTED',
     }],
-    ['native CHANGES_REQUESTED review at head updates labels and summary', '', false, {
+    ['native CHANGES_REQUESTED review at head updates labels and status', '', false, {
       reviews: [{ commit_id: head, state: 'CHANGES_REQUESTED', body: '', submitted_at: '2026-01-01T00:00:00Z' }],
       labels: ['xreview:requested', 'xreview:done'],
       expectRemoved: ['xreview:requested', 'xreview:done'],
-      expectSummary: '(the last verdict was CHANGES_REQUESTED)',
+      expectVerdict: 'CHANGES_REQUESTED',
     }],
     ['stale-commit review mentioning head is ignored', '', false, {
       reviews: [{ commit_id: other, state: 'COMMENTED', body: `Verdict: CHANGES_REQUESTED ${head}`, submitted_at: '2026-01-01T00:00:00Z' }],
