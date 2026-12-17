@@ -95,6 +95,10 @@ async function check(name, body, expected, {
   let total = cases.length;
   for (const args of [
     ['old verdict cannot satisfy later head', verdict, false, { currentHead: other }],
+    ['PR push publishes failure at the new head without xreview labels', verdict, false, {
+      currentHead: other,
+      labels: [],
+    }],
     ['comment CHANGES_REQUESTED with blocking count updates labels and status', `Verdict: CHANGES_REQUESTED ${head} blocking 2`, false, {
       labels: ['xreview:requested', 'xreview:done'],
       expectRemoved: ['xreview:requested', 'xreview:done'],
