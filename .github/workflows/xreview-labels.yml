@@ -14,7 +14,8 @@
 # never checks out or executes PR content: it reads the head via pulls.get and only writes labels and statuses.
 # Callers that specify permissions must grant statuses: write.
 #
-# Fork-safe caller: base context, no checkout, head via pulls.get.
+# Fork review events still have a read-only token. Comment /xreview-refresh to re-read reviews
+# and publish the status from base context. Call this workflow instead of adding a checkout.
 # Called by a repository with:
 #   on:
 #     pull_request_target: {types: [opened, synchronize, reopened, ready_for_review]}
@@ -33,7 +34,11 @@ jobs:
   labels:
     runs-on: ubuntu-latest
     steps:
+      - name: Explain how to refresh a fork review
+        if: github.event_name == 'pull_request_review' && github.event.pull_request.head.repo.full_name != github.repository
+        run: echo '::notice::Fork review cannot publish a status. Comment /xreview-refresh on the PR to recompute it.'
       - uses: actions/github-script@v7
+        if: github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -110,7 +115,9 @@ jobs:
               await remove("xreview:requested");
               if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
             }
-            if (manages || kind) {
+            // Publish on PR lifecycle events even when labels and verdicts are absent.
+            const refresh = p.comment?.body?.trim() === "/xreview-refresh";
+            if (p.pull_request || manages || kind || refresh) {
               await github.rest.repos.createCommitStatus({ owner, repo, sha: head, context: "verdict at head",
                 state: approved ? "success" : "failure",
                 description: `${kind || "No verdict"} at ${head}`,
