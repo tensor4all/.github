@@ -113,6 +113,6 @@ jobs:
             if (manages || kind) {
               await github.rest.repos.createCommitStatus({ owner, repo, sha: head, context: "verdict at head",
                 state: approved ? "success" : "failure",
-                description: `${kind || "No verdict"} at ${head.slice(0, 8)}`,
+                description: `${kind || "No verdict"} at ${head}`,
               });
             }
