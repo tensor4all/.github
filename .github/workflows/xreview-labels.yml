@@ -3,15 +3,16 @@
 #
 #  - a verdict at the current head answers `xreview:requested` (a change request answers it as much as an approval);
 #  - `xreview:done` means "approved at this head"; a change request removes it;
-#  - the same rule is published as a check run `verdict at head` on the head commit, so a repository can require it:
+#  - the same rule is published as a commit status `verdict at head` on the head commit, so a repository can require it:
 #    no approval at the head, no merge — for a person merging by hand exactly as for an agent.
 #  - a review claim (`Review in progress at <sha> — Model: … — until <UTC>`, tensor4all-agent-rules#48) is not a
 #    verdict; it becomes one when its comment is edited, which the caller's `issue_comment: edited` trigger re-reads.
 #
 # Consumers must use base-repository context for PR events: pull_request_target instead of pull_request,
 # keeping pull_request_review and issue_comment. A fork's pull_request token is read-only, so writing
-# the `verdict at head` check run fails with 403 (colmat-rs#370). This is safe because this workflow never
-# checks out or executes PR content: it reads the head via pulls.get and only writes labels and check runs.
+# the `verdict at head` commit status requires a token with statuses: write. This is safe because this workflow
+# never checks out or executes PR content: it reads the head via pulls.get and only writes labels and statuses.
+# Callers that specify permissions must grant statuses: write.
 #
 # Fork-safe caller: base context, no checkout, head via pulls.get.
 # Called by a repository with:
@@ -27,7 +28,7 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
-  checks: write
+  statuses: write
 jobs:
   labels:
     runs-on: ubuntu-latest
@@ -110,11 +111,8 @@ jobs:
               if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
             }
             if (manages || kind) {
-              await github.rest.checks.create({ owner, repo, name: "verdict at head", head_sha: head, status: "completed",
-                conclusion: approved ? "success" : "failure",
-                output: {
-                  title: approved ? "approved at this head" : "not approved at this head",
-                  summary: approved ? `An APPROVE verdict at ${head.slice(0, 8)} exists: the merge gate is open.`
-                    : `No APPROVE verdict at ${head.slice(0, 8)}${kind ? ` (the last verdict was ${kind})` : ""}. A different provider must approve this head before it merges.`,
-                } });
+              await github.rest.repos.createCommitStatus({ owner, repo, sha: head, context: "verdict at head",
+                state: approved ? "success" : "failure",
+                description: `${kind || "No verdict"} at ${head.slice(0, 8)}`,
+              });
             }
