@@ -46,6 +46,8 @@ jobs:
 
 Draft pull requests are skipped by the reusable workflow (the job concludes *skipped*, which a required check treats as passing). `ready_for_review` must be in the caller's `types` so that marking a draft ready runs the check; a caller without it only checks the ready PR on its next edit or push.
 
+Open pull requests ready for review, not draft. A draft is only for work in progress, an expected-red CI on the branch, or a wait on something outside the repository; it must be marked ready before the merge gate.
+
 Evidence may be a fenced block, an indented block, or prose that names a command in an inline code span and quotes its output (a second span on the line, or a `>` quotation). A ready PR with none of these, or with a missing `## Verification`, still fails.
 
 `merge_group` is there because a repository with a merge queue cannot satisfy a required check that
