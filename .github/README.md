@@ -54,6 +54,14 @@ Evidence may be a fenced block, an indented block, or prose that names a command
 never runs for its merge group; the reusable workflow fetches the description by PR number in that case,
 since the merge group event carries no `pull_request` payload.
 
+If a `pull_request` or `pull_request_target` event arrives without a pull request number in its payload,
+the reusable workflow tries to resolve it from `GITHUB_REF`, the open pull request for the head branch,
+and open pull requests for `github.event.pull_request.head.sha` (never `GITHUB_SHA`). Real API errors
+during lookup fail the job (`::error::` and exit 1). If lookup succeeds without identifying a single
+open pull request, the `body` job skips green (`check=false`, exit 0) with a `::notice::` and a line in
+`$GITHUB_STEP_SUMMARY` so a member's PR is not failed by an incomplete event payload. Whenever a pull
+request body *is* read, it is still checked strictly by `scripts/check_pr_body.py`.
+
 Then one organization ruleset requiring the check `PR verification section / body` on
 `~DEFAULT_BRANCH` for the repositories that have the caller. Start it in **evaluate** mode: `active`
 would turn every open pull request in those repositories red at once.

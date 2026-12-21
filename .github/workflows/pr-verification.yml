@@ -21,11 +21,14 @@ name: PR verification section
 #   1. github.event.pull_request.number
 #   2. GITHUB_REF, when it is `refs/pull/<n>/merge` or `refs/pull/<n>/head`
 #   3. `gh pr list --head <branch> --state open` when the branch has exactly one
-#   4. open pull requests attached to the run's commit (GITHUB_SHA), when exactly one
-# If a `pull_request` event still yields no number, the step says so in a notice
-# and ends without failing (check=false): a member's PR must not be failed by a
-# missing payload. A body that is read is still checked strictly. An event that
-# is neither a pull request nor a merge group is not a subject of this check and
+#   4. open pull requests attached to `github.event.pull_request.head.sha`, when
+#      present and matching exactly one (never GITHUB_SHA)
+# Real API errors during lookup fail the step (::error:: and exit 1) instead of
+# skipping. If lookup succeeds and a `pull_request` event still yields no
+# number, the step records a notice and a line in GITHUB_STEP_SUMMARY and ends
+# without failing (check=false): a member's PR must not be failed by a missing
+# payload. A body that is read is still checked strictly. An event that is
+# neither a pull request nor a merge group is not a subject of this check and
 # ends the step without failing.
 
 on:
@@ -64,9 +67,29 @@ jobs:
           REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_BRANCH: ${{ github.head_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/body.md"
+          lookup_number() {
+            local label="$1"
+            shift
+            local err_file="$RUNNER_TEMP/gh-lookup.err"
+            local out_val=""
+            local rc=0
+            if out_val="$("$@" 2>"$err_file")"; then
+              number="$out_val"
+            else
+              rc=$?
+              local err_msg
+              err_msg="$(tr '\r\n' '  ' < "$err_file" | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//')"
+              if [ -z "$err_msg" ]; then
+                err_msg="$(printf '%s' "$out_val" | tr '\r\n' '  ' | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//')"
+              fi
+              printf '%s\n' "::error::PR number lookup (${label}) failed (exit ${rc}): ${err_msg:-no error output}"
+              exit 1
+            fi
+          }
           if [ "${EVENT_NAME}" = "merge_group" ] || { [ -z "${PR_NUMBER:-}" ] && [ -n "${MG_NUMBER:-}" ]; }; then
             gh api "repos/${REPO}/pulls/${MG_NUMBER}" --jq .body > "$out"
             echo "source=merge_group" >> "$GITHUB_OUTPUT"
@@ -90,13 +113,19 @@ jobs:
             refs/pull/*/merge|refs/pull/*/head) number="$(printf '%s' "${GITHUB_REF}" | cut -d/ -f3)" ;;
           esac
           if [ -z "${number}" ] && [ -n "${HEAD_BRANCH:-}" ]; then
-            number="$(gh pr list -R "${REPO}" --head "${HEAD_BRANCH}" --state open --json number --jq 'if length == 1 then .[0].number else empty end' 2>/dev/null || true)"
+            lookup_number "head branch '${HEAD_BRANCH}'" \
+              gh pr list -R "${REPO}" --head "${HEAD_BRANCH}" --state open --json number --jq 'if length == 1 then .[0].number else empty end'
           fi
-          if [ -z "${number}" ] && [ -n "${GITHUB_SHA:-}" ]; then
-            number="$(gh api "repos/${REPO}/commits/${GITHUB_SHA}/pulls" --jq 'map(select(.state=="open"))|if length==1 then .[0].number else empty end' 2>/dev/null || true)"
+          if [ -z "${number}" ] && [ -n "${PR_HEAD_SHA:-}" ]; then
+            lookup_number "PR head commit '${PR_HEAD_SHA}'" \
+              gh api "repos/${REPO}/commits/${PR_HEAD_SHA}/pulls" --jq 'map(select(.state=="open"))|if length==1 then .[0].number else empty end'
           fi
           if [ -z "${number}" ]; then
-            printf '%s\n' "::notice::The event is '${EVENT_NAME}' but the pull request number was not resolvable from the payload, GITHUB_REF (${GITHUB_REF:-unset}), branch '${HEAD_BRANCH:-unset}' or commit '${GITHUB_SHA:-unset}'. The description could not be read, so it was not checked."
+            msg="The event is '${EVENT_NAME}' but the pull request number was not resolvable from the payload, GITHUB_REF (${GITHUB_REF:-unset}), branch '${HEAD_BRANCH:-unset}' or PR head commit '${PR_HEAD_SHA:-unset}'. The description could not be read, so it was not checked."
+            printf '%s\n' "::notice::${msg}"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf 'PR body check skipped (`check=false`): %s\n' "${msg}" >> "$GITHUB_STEP_SUMMARY"
+            fi
             echo "check=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
