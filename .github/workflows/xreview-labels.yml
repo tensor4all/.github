@@ -2,6 +2,7 @@
 # the merge gate are kept by GitHub rather than by whoever remembers.
 #
 #  - a verdict at the current head answers `xreview:requested` (a change request answers it as much as an approval);
+#  - a verdict (review or comment) counts only when its author's permission on the repository verifies;
 #  - `xreview:done` means "approved at this head"; a change request removes it;
 #  - the same rule is published as a commit status `verdict at head` on the head commit, so a repository can require it:
 #    no approval at the head, no merge — for a person merging by hand exactly as for an agent.
@@ -93,18 +94,46 @@ jobs:
             // (2) it names a full 40-hex head SHA on the same line (aboutHead); (3) fenced lines and
             // (4) quoted lines never count (both removed by stripFencedBlocks).
             const verdictAtHead = (body) => verdictsOf(body).filter((m) => aboutHead(m[0])).pop() || null;
+            // A verdict counts only if its author has write access to this repository, or is the swarm's App
+            // (matched by actor id). `role` answers from the API permission; a read that fails counts nothing
+            // and keeps the status from going green.
+            const TRUSTED_BOT_ID = 366241980; // agent-swarm-shinaoka[bot]
+            const permissionReads = new Map();
+            let permissionReadFailed = false;
+            const mayJudge = (user) => {
+              if (user?.id === TRUSTED_BOT_ID && user.type === "Bot") return true;
+              if (!permissionReads.has(user?.id)) {
+                permissionReads.set(user?.id, (async () => {
+                  try {
+                    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: user.login });
+                    if (data.user?.id !== user.id) throw new Error("permission answer is for another account");
+                    return data.permission === "admin" || data.permission === "write";
+                  } catch (e) {
+                    permissionReadFailed = true;
+                    console.log(`permission read failed for user id ${user?.id}: ${e.message}`);
+                    return false;
+                  }
+                })());
+              }
+              return permissionReads.get(user?.id);
+            };
+            const counted = async (verdicts) => {
+              const kept = [];
+              for (const v of verdicts) if (await mayJudge(v.user)) kept.push(v);
+              return kept;
+            };
             // The state, not the event: what approvals exist at this head right now.
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
-            const commentVerdicts = comments.map((c) => {
+            const commentVerdicts = await counted(comments.map((c) => {
               const v = verdictAtHead(c.body);
-              return v ? { at: c.created_at, id: c.id, kind: v[1].toUpperCase() } : null;
-            }).filter(Boolean);
-            const reviewVerdicts = reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
+              return v ? { at: c.created_at, id: c.id, user: c.user, kind: v[1].toUpperCase() } : null;
+            }).filter(Boolean));
+            const reviewVerdicts = await counted(reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
               const bodyKind = verdictsOf(r.body).pop()?.[1].toUpperCase() || null;
               const k = r.state === "APPROVED" ? "APPROVE" : (r.state === "CHANGES_REQUESTED" ? "CHANGES_REQUESTED" : bodyKind);
-              return k ? { at: r.submitted_at, id: r.id, kind: k } : null;
-            }).filter(Boolean);
+              return k ? { at: r.submitted_at, id: r.id, user: r.user, kind: k } : null;
+            }).filter(Boolean));
             // The newest verdict at this head decides (#3320): by time, then by id. Comment and review ids are
             // separate sequences, so when the newest of each share a timestamp the non-approval wins.
             const byTime = (a, b) => String(a.at).localeCompare(String(b.at));
@@ -112,19 +141,19 @@ jobs:
             const lastVerdict = [newest(commentVerdicts), newest(reviewVerdicts)].filter(Boolean)
               .sort((a, b) => byTime(a, b) || (a.kind !== "APPROVE") - (b.kind !== "APPROVE")).pop();
             const kind = lastVerdict ? lastVerdict.kind : null;
-            const approved = kind === "APPROVE";
+            const approved = kind === "APPROVE" && !permissionReadFailed;
             console.log(`#${number} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
-            if (manages && kind) {
+            if (manages && (kind || permissionReadFailed)) {
               const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
               const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
-              await remove("xreview:requested");
+              if (kind) await remove("xreview:requested");
               if (approved) await add("xreview:done"); else await remove("xreview:done");
             }
             // Publish on PR lifecycle events even when labels and verdicts are absent.
             const refresh = p.comment?.body?.trim() === "/xreview-refresh";
-            if (p.pull_request || manages || kind || refresh) {
+            if (p.pull_request || manages || kind || refresh || permissionReadFailed) {
               await github.rest.repos.createCommitStatus({ owner, repo, sha: head, context: "verdict at head",
                 state: approved ? "success" : "failure",
-                description: `${kind || "No verdict"} at ${head}`,
+                description: `${permissionReadFailed ? "Permission check failed" : kind || "No verdict"} at ${head}`,
               });
             }

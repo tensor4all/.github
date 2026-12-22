@@ -12,12 +12,16 @@ const verdict = `Verdict: APPROVE ${head}`;
 // A review claim (tensor4all-agent-rules#48): one comment, posted before the review and later edited into the verdict.
 const claim = `Review in progress at ${head} — Model: example/model — until 2026-01-01T00:30Z`;
 
+const writer = { id: 1, login: 'writer', type: 'User' };
+const byWriter = (item) => ({ user: writer, ...item });
+
 async function check(name, body, expected, {
   reviews = [],
   currentHead = head,
   labels = ['xreview:requested'],
   expectRemoved = expected ? ['xreview:requested'] : [],
   expectVerdict = expected ? 'APPROVE' : 'No verdict',
+  permission = async () => 'write',
 } = {}) {
   const statuses = [];
   const added = [];
@@ -31,10 +35,15 @@ async function check(name, body, expected, {
         addLabels: async (args) => added.push(...args.labels),
         removeLabel: async (args) => removed.push(args.name),
       },
-      repos: { createCommitStatus: async (args) => statuses.push(args) },
+      repos: {
+        createCommitStatus: async (args) => statuses.push(args),
+        getCollaboratorPermissionLevel: async ({ username }) => ({
+          data: { permission: await permission(username), user: { id: writer.id } },
+        }),
+      },
     },
     paginate: async (method) => method === 'comments'
-      ? (Array.isArray(body) ? body : [{ body, created_at: '2026-01-01T00:00:00Z' }]) : reviews,
+      ? (Array.isArray(body) ? body : [{ body, created_at: '2026-01-01T00:00:00Z' }]).map(byWriter) : reviews.map(byWriter),
   };
   await run(github, { repo: { owner: 'example', repo: 'example' }, payload: { pull_request: { number: 1 } } });
   assert.equal(statuses.length, 1, name);
@@ -177,5 +186,39 @@ async function check(name, body, expected, {
     await check(...args);
     total += 1;
   }
+  // Who may give a verdict. Each author is tried through a comment and through a native review.
+  const notFound = async () => { throw Object.assign(new Error('Not Found'), { status: 404 }); };
+  const unreadable = async () => { throw Object.assign(new Error('Server Error'), { status: 500 }); };
+  const swarm = { id: 366241980, login: 'agent-swarm-shinaoka[bot]', type: 'Bot' };
+  const authors = [
+    ['outside user', { id: 1, login: 'outsider', type: 'User' }, async () => 'read', false],
+    ['read-only org member', { id: 1, login: 'reader', type: 'User' }, async () => 'read', false],
+    ['member with write', { id: 1, login: 'writer', type: 'User' }, async () => 'write', true],
+    ['swarm App, by actor id', swarm, unreadable, true],
+    ['another bot', { id: 1, login: 'other[bot]', type: 'Bot' }, async () => 'none', false],
+    ['permission read fails', { id: 1, login: 'writer', type: 'User' }, unreadable, false],
+    ['permission read finds no user', { id: 1, login: 'gone', type: 'User' }, notFound, false],
+    ['answer is for another account', { id: 2, login: 'writer', type: 'User' }, async () => 'write', false],
+    ['the App login without its actor id', { ...swarm, id: 1 }, async () => 'none', false],
+  ];
+  for (const [who, user, permission, counts] of authors) {
+    const failed = permission === unreadable && user !== swarm || permission === notFound || user.id === 2;
+    const options = { permission, expectVerdict: counts ? 'APPROVE' : failed ? 'Permission check failed' : 'No verdict',
+      expectRemoved: counts ? ['xreview:requested'] : failed ? ['xreview:done'] : [] };
+    await check(`${who}: comment`, [{ user, body: verdict, created_at: '2026-01-01T00:00:00Z' }], counts, options);
+    await check(`${who}: review`, [], counts, { ...options, reviews: [{ user, commit_id: head, state: 'APPROVED' }] });
+    total += 2;
+  }
+  // An unreadable author must not leave an older approval green.
+  await check('a failed permission read blocks another approval', [
+    { user: swarm, body: verdict, created_at: '2026-01-01T00:00:00Z' },
+    { body: `Verdict: REJECT ${head}`, created_at: '2026-01-02T00:00:00Z' },
+  ], false, { permission: unreadable, expectVerdict: 'Permission check failed', expectRemoved: ['xreview:requested', 'xreview:done'] });
+  // A verdict that does not count does not override one that does.
+  await check('a read-only REJECT does not override the App approval', [
+    { user: swarm, body: verdict, created_at: '2026-01-01T00:00:00Z' },
+    { body: `Verdict: REJECT ${head}`, created_at: '2026-01-02T00:00:00Z' },
+  ], true, { permission: async () => 'read' });
+  total += 2;
   console.log(`PASS all ${total} xreview cases`);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
