@@ -91,6 +91,12 @@ async function check(name, body, expected, {
     ['rule fenced: backtick fence with APPROVE line', `\u0060\u0060\u0060\n${verdict}\n\u0060\u0060\u0060`, false],
     ['rule quoted: indented block quote with APPROVE line', `   > ${verdict}`, false],
   ];
+  // A change request at the head removes `xreview:done` and names itself in the status.
+  const red = (kind) => ({
+    labels: ['xreview:requested', 'xreview:done'],
+    expectRemoved: ['xreview:requested', 'xreview:done'],
+    expectVerdict: kind,
+  });
   for (const [name, body, expected] of cases) await check(name, body, expected);
   let total = cases.length;
   for (const args of [
@@ -139,10 +145,34 @@ async function check(name, body, expected, {
       { body: verdict, created_at: '2026-01-01T00:00:00Z' },
       { body: claim, created_at: '2026-01-02T00:00:00Z' },
     ], true],
-    ['existing approval precedence', [
-      { body: verdict, created_at: '2026-01-01T00:00:00Z' },
-      { body: `Verdict: REJECT ${head}`, created_at: '2026-01-02T00:00:00Z' },
+    // The newest verdict at the head decides (tensor4all/tenferro-rs#3320).
+    ['APPROVE then CHANGES_REQUESTED', [
+      { id: 1, body: verdict, created_at: '2026-01-01T00:00:00Z' },
+      { id: 2, body: `Verdict: CHANGES_REQUESTED ${head}`, created_at: '2026-01-02T00:00:00Z' },
+    ], false, red('CHANGES_REQUESTED')],
+    ['APPROVE then REJECT', [
+      { id: 1, body: verdict, created_at: '2026-01-01T00:00:00Z' },
+      { id: 2, body: `Verdict: REJECT ${head}`, created_at: '2026-01-02T00:00:00Z' },
+    ], false, red('REJECT')],
+    ['CHANGES_REQUESTED then APPROVE', [
+      { id: 2, body: verdict, created_at: '2026-01-02T00:00:00Z' },
+      { id: 1, body: `Verdict: CHANGES_REQUESTED ${head}`, created_at: '2026-01-01T00:00:00Z' },
     ], true],
+    ['same second: the higher id decides', [
+      { id: 2, body: `Verdict: CHANGES_REQUESTED ${head}`, created_at: '2026-01-01T00:00:00Z' },
+      { id: 1, body: verdict, created_at: '2026-01-01T00:00:00Z' },
+    ], false, red('CHANGES_REQUESTED')],
+    ['approving comment then CHANGES_REQUESTED review', verdict, false, {
+      ...red('CHANGES_REQUESTED'),
+      reviews: [{ id: 2, commit_id: head, state: 'CHANGES_REQUESTED', submitted_at: '2026-01-02T00:00:00Z' }],
+    }],
+    ['CHANGES_REQUESTED review then approving comment', [
+      { id: 1, body: verdict, created_at: '2026-01-02T00:00:00Z' },
+    ], true, { reviews: [{ id: 2, commit_id: head, state: 'CHANGES_REQUESTED', submitted_at: '2026-01-01T00:00:00Z' }] }],
+    ['comment and review in the same second fail closed', verdict, false, {
+      ...red('CHANGES_REQUESTED'),
+      reviews: [{ id: 1, commit_id: head, state: 'CHANGES_REQUESTED', submitted_at: '2026-01-01T00:00:00Z' }],
+    }],
   ]) {
     await check(...args);
     total += 1;
