@@ -299,28 +299,33 @@ async function check(name, body, expected, {
     expectRemoved: [],
   });
   total += 5;
-  // A failing label list must not suppress the status; labels are then left alone.
+  // A failing label list must not suppress the status; label writes then follow the verdicts alone.
   let labelListAttempts = 0;
   const failList = async () => {
     labelListAttempts += 1;
     throw Object.assign(new Error('Label API Error'), { status: 500 });
   };
-  const listFails = { onListLabels: failList, expectAdded: false, expectRemoved: [] };
+  const listFails = { onListLabels: failList };
   await check('label list error still publishes an approval', verdict, true, listFails);
   await check('label list error still publishes a change request',
-    `Verdict: CHANGES_REQUESTED ${head}`, false, { ...listFails, expectVerdict: 'CHANGES_REQUESTED' });
+    `Verdict: CHANGES_REQUESTED ${head}`, false, { ...listFails, ...red('CHANGES_REQUESTED') });
   await check('label list error during permission failure still yields red status', verdict, false, {
-    ...listFails, permission: unreadable, expectVerdict: 'Permission check failed',
+    ...listFails, permission: unreadable, expectVerdict: 'Permission check failed', expectRemoved: ['xreview:done'],
   });
   await check('label list error on a plain comment still publishes the status', 'Any update?', false, {
     ...listFails, payload: plainComment,
   });
-  assert.equal(labelListAttempts, 4, 'label list error path executed');
+  await check('label list error on a plain comment still removes a stale done',
+    `Verdict: CHANGES_REQUESTED ${head}`, false, { ...listFails, ...red('CHANGES_REQUESTED'), payload: plainComment });
+  await check('label list error with only an excluded verdict removes done', verdict, false, {
+    ...listFails, permission: async () => 'read', expectRemoved: ['xreview:done'],
+  });
+  assert.equal(labelListAttempts, 6, 'label list error path executed');
   // A failing label add must not fail the run either.
   await check('label add error keeps the approval status', verdict, true, {
     onAddLabels: async () => { throw Object.assign(new Error('Label API Error'), { status: 500 }); },
     expectAdded: false,
   });
-  total += 5;
+  total += 7;
   console.log(`PASS all ${total} xreview cases`);
 })().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -50,7 +50,7 @@ jobs:
             const number = pr.number;
             const { data: fresh } = await github.rest.pulls.get({ owner, repo, pull_number: number });
             const head = fresh.head.sha;
-            // Labels are bookkeeping: an unreadable list must not stop the status. Without it, label writes are skipped.
+            // Labels are bookkeeping: an unreadable list must not stop the status. Label writes then follow the verdicts alone.
             let names = [];
             let labelReadFailed = false;
             try {
@@ -166,7 +166,9 @@ jobs:
                 description: `${permissionReadFailed ? "Permission check failed" : kind || "No verdict"} at ${head}`,
               });
             }
-            if (manages && (kind || permissionReadFailed || (excludedOnly && names.includes("xreview:done")))) {
+            // With the list unread, any label may be present, so a stale `xreview:done` is not left behind.
+            const mayHaveDone = labelReadFailed || names.includes("xreview:done");
+            if ((manages || labelReadFailed) && (kind || permissionReadFailed || (excludedOnly && mayHaveDone))) {
               const remove = async (name) => {
                 try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); }
                 catch (e) { if (e.status !== 404) console.log(`label remove failed for ${name}: ${e.message}`); }
