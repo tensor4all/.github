@@ -22,21 +22,33 @@ async function check(name, body, expected, {
   expectRemoved = expected ? ['xreview:requested'] : [],
   expectVerdict = expected ? 'APPROVE' : 'No verdict',
   permission = async () => 'write',
+  payload = { pull_request: { number: 1 } },
+  onRemoveLabel = null,
+  onAddLabels = null,
 } = {}) {
   const statuses = [];
   const added = [];
   const removed = [];
+  const order = [];
   const github = {
     rest: {
       pulls: { get: async () => ({ data: { head: { sha: currentHead } } }), listReviews: 'reviews' },
       issues: {
         listLabelsOnIssue: async () => ({ data: labels.map((l) => ({ name: l })) }),
         listComments: 'comments',
-        addLabels: async (args) => added.push(...args.labels),
-        removeLabel: async (args) => removed.push(args.name),
+        addLabels: async (args) => {
+          order.push('addLabels');
+          if (onAddLabels) await onAddLabels(args);
+          added.push(...args.labels);
+        },
+        removeLabel: async (args) => {
+          order.push('removeLabel');
+          if (onRemoveLabel) await onRemoveLabel(args);
+          removed.push(args.name);
+        },
       },
       repos: {
-        createCommitStatus: async (args) => statuses.push(args),
+        createCommitStatus: async (args) => { order.push('status'); statuses.push(args); },
         getCollaboratorPermissionLevel: async ({ username }) => ({
           data: { permission: await permission(username), user: { id: writer.id } },
         }),
@@ -45,12 +57,13 @@ async function check(name, body, expected, {
     paginate: async (method) => method === 'comments'
       ? (Array.isArray(body) ? body : [{ body, created_at: '2026-01-01T00:00:00Z' }]).map(byWriter) : reviews.map(byWriter),
   };
-  await run(github, { repo: { owner: 'example', repo: 'example' }, payload: { pull_request: { number: 1 } } });
+  await run(github, { repo: { owner: 'example', repo: 'example' }, payload });
   assert.equal(statuses.length, 1, name);
   assert.equal(statuses[0].sha, currentHead, name);
   assert.equal(statuses[0].context, 'verdict at head', name);
   assert.equal(statuses[0].state, expected ? 'success' : 'failure', name);
   assert.equal(statuses[0].description, `${expectVerdict} at ${currentHead}`, name);
+  assert.equal(order[0], 'status', `${name}: status published before label writes`);
   assert.equal(added.includes('xreview:done'), expected, name);
   assert.deepEqual(removed, expectRemoved, name);
   console.log(`PASS ${name}`);
@@ -220,5 +233,66 @@ async function check(name, body, expected, {
     { body: `Verdict: REJECT ${head}`, created_at: '2026-01-02T00:00:00Z' },
   ], true, { permission: async () => 'read' });
   total += 2;
+  // A label API error during a permission failure must not suppress the red status.
+  let labelRemoveAttempts = 0;
+  await check('label API error during permission failure still yields red status', verdict, false, {
+    labels: ['xreview:done'],
+    permission: unreadable,
+    onRemoveLabel: async () => {
+      labelRemoveAttempts += 1;
+      throw Object.assign(new Error('Label API Error'), { status: 500 });
+    },
+    expectVerdict: 'Permission check failed',
+    expectRemoved: [],
+  });
+  assert.equal(labelRemoveAttempts, 1, 'label API error path executed');
+  // Revoked write access on the sole approver turns the status red on a plain comment event
+  // and removes `xreview:done`, in both comment and native-review form.
+  const plainComment = {
+    issue: { number: 1, pull_request: { url: 'https://api.github.com/repos/example/example/pulls/1' } },
+    comment: { body: 'Any update?' },
+  };
+  const revoked = async () => 'read';
+  await check('revoked write access on sole approver turns status red on plain comment: comment', [
+    { body: verdict, created_at: '2026-01-01T00:00:00Z' },
+    { body: 'Any update?', created_at: '2026-01-02T00:00:00Z' },
+  ], false, {
+    payload: plainComment,
+    labels: ['xreview:done'],
+    permission: revoked,
+    expectVerdict: 'No verdict',
+    expectRemoved: ['xreview:done'],
+  });
+  await check('revoked write access on sole approver turns status red on plain comment: review', [
+    { body: 'Any update?', created_at: '2026-01-02T00:00:00Z' },
+  ], false, {
+    payload: plainComment,
+    labels: ['xreview:done'],
+    reviews: [{ commit_id: head, state: 'APPROVED', submitted_at: '2026-01-01T00:00:00Z' }],
+    permission: revoked,
+    expectVerdict: 'No verdict',
+    expectRemoved: ['xreview:done'],
+  });
+  await check('revoked write access on sole approver without labels turns status red on plain comment: comment', [
+    { body: verdict, created_at: '2026-01-01T00:00:00Z' },
+    { body: 'Any update?', created_at: '2026-01-02T00:00:00Z' },
+  ], false, {
+    payload: plainComment,
+    labels: [],
+    permission: revoked,
+    expectVerdict: 'No verdict',
+    expectRemoved: [],
+  });
+  await check('revoked write access on sole approver without labels turns status red on plain comment: review', [
+    { body: 'Any update?', created_at: '2026-01-02T00:00:00Z' },
+  ], false, {
+    payload: plainComment,
+    labels: [],
+    reviews: [{ commit_id: head, state: 'APPROVED', submitted_at: '2026-01-01T00:00:00Z' }],
+    permission: revoked,
+    expectVerdict: 'No verdict',
+    expectRemoved: [],
+  });
+  total += 5;
   console.log(`PASS all ${total} xreview cases`);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
