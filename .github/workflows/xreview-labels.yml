@@ -50,8 +50,16 @@ jobs:
             const number = pr.number;
             const { data: fresh } = await github.rest.pulls.get({ owner, repo, pull_number: number });
             const head = fresh.head.sha;
-            const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
-            const names = labels.map((l) => l.name);
+            // Labels are bookkeeping: an unreadable list must not stop the status. Without it, label writes are skipped.
+            let names = [];
+            let labelReadFailed = false;
+            try {
+              const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
+              names = labels.map((l) => l.name);
+            } catch (e) {
+              labelReadFailed = true;
+              console.log(`label list failed: ${e.message}`);
+            }
             const manages = names.includes("xreview:requested") || names.includes("xreview:done");
             // Fence/verdict parsing follows rsmpi-rt ci/xreview/gate.js; see ../XREVIEW-NOTICE.
             const stripFencedBlocks = (text) => {
@@ -150,8 +158,9 @@ jobs:
             console.log(`#${number} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
             // Publish on PR lifecycle events even when labels and verdicts are absent.
             // Publish before label maintenance so a label API failure cannot suppress the status.
+            // An unreadable label list may hide a managed PR, so it publishes too.
             const refresh = p.comment?.body?.trim() === "/xreview-refresh";
-            if (p.pull_request || manages || kind || refresh || permissionReadFailed || excludedOnly) {
+            if (p.pull_request || manages || labelReadFailed || kind || refresh || permissionReadFailed || excludedOnly) {
               await github.rest.repos.createCommitStatus({ owner, repo, sha: head, context: "verdict at head",
                 state: approved ? "success" : "failure",
                 description: `${permissionReadFailed ? "Permission check failed" : kind || "No verdict"} at ${head}`,

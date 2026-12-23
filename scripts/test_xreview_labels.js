@@ -25,6 +25,8 @@ async function check(name, body, expected, {
   payload = { pull_request: { number: 1 } },
   onRemoveLabel = null,
   onAddLabels = null,
+  onListLabels = null,
+  expectAdded = expected,
 } = {}) {
   const statuses = [];
   const added = [];
@@ -34,7 +36,10 @@ async function check(name, body, expected, {
     rest: {
       pulls: { get: async () => ({ data: { head: { sha: currentHead } } }), listReviews: 'reviews' },
       issues: {
-        listLabelsOnIssue: async () => ({ data: labels.map((l) => ({ name: l })) }),
+        listLabelsOnIssue: async () => {
+          if (onListLabels) await onListLabels();
+          return { data: labels.map((l) => ({ name: l })) };
+        },
         listComments: 'comments',
         addLabels: async (args) => {
           order.push('addLabels');
@@ -64,7 +69,7 @@ async function check(name, body, expected, {
   assert.equal(statuses[0].state, expected ? 'success' : 'failure', name);
   assert.equal(statuses[0].description, `${expectVerdict} at ${currentHead}`, name);
   assert.equal(order[0], 'status', `${name}: status published before label writes`);
-  assert.equal(added.includes('xreview:done'), expected, name);
+  assert.equal(added.includes('xreview:done'), expectAdded, name);
   assert.deepEqual(removed, expectRemoved, name);
   console.log(`PASS ${name}`);
 }
@@ -292,6 +297,29 @@ async function check(name, body, expected, {
     permission: revoked,
     expectVerdict: 'No verdict',
     expectRemoved: [],
+  });
+  total += 5;
+  // A failing label list must not suppress the status; labels are then left alone.
+  let labelListAttempts = 0;
+  const failList = async () => {
+    labelListAttempts += 1;
+    throw Object.assign(new Error('Label API Error'), { status: 500 });
+  };
+  const listFails = { onListLabels: failList, expectAdded: false, expectRemoved: [] };
+  await check('label list error still publishes an approval', verdict, true, listFails);
+  await check('label list error still publishes a change request',
+    `Verdict: CHANGES_REQUESTED ${head}`, false, { ...listFails, expectVerdict: 'CHANGES_REQUESTED' });
+  await check('label list error during permission failure still yields red status', verdict, false, {
+    ...listFails, permission: unreadable, expectVerdict: 'Permission check failed',
+  });
+  await check('label list error on a plain comment still publishes the status', 'Any update?', false, {
+    ...listFails, payload: plainComment,
+  });
+  assert.equal(labelListAttempts, 4, 'label list error path executed');
+  // A failing label add must not fail the run either.
+  await check('label add error keeps the approval status', verdict, true, {
+    onAddLabels: async () => { throw Object.assign(new Error('Label API Error'), { status: 500 }); },
+    expectAdded: false,
   });
   total += 5;
   console.log(`PASS all ${total} xreview cases`);
