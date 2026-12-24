@@ -132,6 +132,25 @@ async function check(name, body, expected, {
       currentHead: other,
       labels: [],
     }],
+    // `xreview:done` belongs to the approved head: a push removes it and keeps a pending request.
+    ['push after an approval removes done', verdict, false, {
+      currentHead: other, labels: ['xreview:done'], expectRemoved: ['xreview:done'],
+    }],
+    ['push after an approval removes done and keeps requested', verdict, false, {
+      currentHead: other, labels: ['xreview:done', 'xreview:requested'], expectRemoved: ['xreview:done'],
+    }],
+    ['push after a native approval removes done', '', false, {
+      currentHead: other, labels: ['xreview:done'], expectRemoved: ['xreview:done'],
+      reviews: [{ commit_id: head, state: 'APPROVED', submitted_at: '2026-01-01T00:00:00Z' }],
+    }],
+    ['push after a change request keeps requested', `Verdict: CHANGES_REQUESTED ${head}`, false, { currentHead: other }],
+    ['push with an unreadable label list removes done', verdict, false, {
+      currentHead: other, expectRemoved: ['xreview:done'],
+      onListLabels: async () => { throw Object.assign(new Error('Label API Error'), { status: 500 }); },
+    }],
+    ['an approval at the current head keeps done', verdict, true, {
+      labels: ['xreview:done'], expectRemoved: ['xreview:requested'],
+    }],
     ['comment CHANGES_REQUESTED with blocking count updates labels and status', `Verdict: CHANGES_REQUESTED ${head} blocking 2`, false, {
       labels: ['xreview:requested', 'xreview:done'],
       expectRemoved: ['xreview:requested', 'xreview:done'],
@@ -160,7 +179,7 @@ async function check(name, body, expected, {
     ['stale-commit review mentioning head is ignored', '', false, {
       reviews: [{ commit_id: other, state: 'COMMENTED', body: `Verdict: CHANGES_REQUESTED ${head}`, submitted_at: '2026-01-01T00:00:00Z' }],
       labels: ['xreview:requested', 'xreview:done'],
-      expectRemoved: [],
+      expectRemoved: ['xreview:done'],
     }],
     ['dismissed review with Verdict APPROVE body is ignored', '', false, {
       reviews: [{ commit_id: head, state: 'DISMISSED', body: 'Verdict: APPROVE', submitted_at: '2026-01-01T00:00:00Z' }],
@@ -313,7 +332,7 @@ async function check(name, body, expected, {
     ...listFails, permission: unreadable, expectVerdict: 'Permission check failed', expectRemoved: ['xreview:done'],
   });
   await check('label list error on a plain comment still publishes the status', 'Any update?', false, {
-    ...listFails, payload: plainComment,
+    ...listFails, payload: plainComment, expectRemoved: ['xreview:done'],
   });
   await check('label list error on a plain comment still removes a stale done',
     `Verdict: CHANGES_REQUESTED ${head}`, false, { ...listFails, ...red('CHANGES_REQUESTED'), payload: plainComment });
