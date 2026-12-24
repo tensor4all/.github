@@ -91,7 +91,16 @@ jobs:
                 .join("\n\n");
             };
             // Canonical form is line-start literal `Verdict: ...`; bold and uppercase variants remain accepted for backward compatibility with existing comments.
-            const verdictRe = /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES_REQUESTED)\b[^\n]*/gim;
+            const verdictRe = /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?([^\n]*)/gim;
+            // The rule's words are APPROVE and CHANGES_REQUESTED. Near spellings (GitHub's own state is "APPROVED") mean
+            // the same. Any other word is unrecognized: it is reported and never approves, so a change request in unknown
+            // words cannot leave an older approval of the same head green.
+            const UNRECOGNIZED = "Unrecognized verdict (use APPROVE or CHANGES_REQUESTED)";
+            const kindOf = (m) => {
+              const word = /^(?:(APPROVED?)|(REJECT(?:ED)?)|(CHANGES[_ ]REQUESTED|REQUEST(?:ED)?[_ ]CHANGES))\b/i.exec(m[1]);
+              if (!word) return UNRECOGNIZED;
+              return word[1] ? "APPROVE" : (word[2] ? "REJECT" : "CHANGES_REQUESTED");
+            };
             const verdictsOf = (text) => [...stripFencedBlocks(text).matchAll(verdictRe)];
             // Only the verdict line can name its head, never unrelated prose, examples, or an ambiguous multi-SHA line.
             const aboutHead = (text) => {
@@ -139,10 +148,12 @@ jobs:
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
             const commentVerdicts = await counted(comments.map((c) => {
               const v = verdictAtHead(c.body);
-              return v ? { at: c.created_at, id: c.id, user: c.user, kind: v[1].toUpperCase() } : null;
+              return v ? { at: c.created_at, id: c.id, user: c.user, kind: kindOf(v) } : null;
             }).filter(Boolean));
             const reviewVerdicts = await counted(reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
-              const bodyKind = verdictsOf(r.body).pop()?.[1].toUpperCase() || null;
+              // A review body names its head through commit_id; an unrecognized line counts only if it names the head too.
+              const v = verdictsOf(r.body).filter((m) => kindOf(m) !== UNRECOGNIZED || aboutHead(m[0])).pop();
+              const bodyKind = v ? kindOf(v) : null;
               const k = r.state === "APPROVED" ? "APPROVE" : (r.state === "CHANGES_REQUESTED" ? "CHANGES_REQUESTED" : bodyKind);
               return k ? { at: r.submitted_at, id: r.id, user: r.user, kind: k } : null;
             }).filter(Boolean));
@@ -177,6 +188,6 @@ jobs:
                 try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); }
                 catch (e) { if (e.status !== 422) console.log(`label add failed for ${name}: ${e.message}`); }
               };
-              if (kind) await remove("xreview:requested");
+              if (kind && kind !== UNRECOGNIZED) await remove("xreview:requested");
               if (approved) await add("xreview:done"); else await remove("xreview:done");
             }
