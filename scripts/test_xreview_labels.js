@@ -102,6 +102,8 @@ async function check(name, body, expected, {
     ['shorter closing fence', `~~~~\n~~~\n${verdict}`, false],
     ['longer closing fence', `~~~\nexample\n~~~~\n${verdict}`, true],
     ['inline triple ticks do not open fence', `\u0060\u0060\u0060example\u0060\u0060\u0060\n${verdict}`, true],
+    ['APPROVED means APPROVE', `Verdict: APPROVED at ${head}`, true],
+    ['bold APPROVED', `**Verdict: APPROVED** at ${head}`, true],
     ['bold verdict', `**Verdict**: **APPROVE** ${head}`, true],
     ['uppercase SHA', `Verdict: APPROVE ${head.toUpperCase()}`, true],
     ['4-space indented verdict', `    ${verdict}`, false],
@@ -233,6 +235,40 @@ async function check(name, body, expected, {
     { body: `Verdict: REJECT ${head}`, created_at: '2026-01-02T00:00:00Z' },
   ], false, { permission: unreadable, expectVerdict: 'Permission check failed', expectRemoved: ['xreview:requested', 'xreview:done'] });
   // A verdict that does not count does not override one that does.
+  const at = (day, body) => ({ id: day, body, created_at: `2026-01-0${day}T00:00:00Z` });
+  for (const [words, kind] of [
+    ['REQUEST_CHANGES', 'CHANGES_REQUESTED'],
+    ['Request changes', 'CHANGES_REQUESTED'],
+    ['changes requested', 'CHANGES_REQUESTED'],
+    ['REJECTED', 'REJECT'],
+  ]) {
+    await check(`later ${words} revokes an approval of the same head`, [
+      at(1, verdict), at(2, `Verdict: ${words} at ${head}`),
+    ], false, { labels: ['xreview:done'], expectVerdict: kind, expectRemoved: ['xreview:requested', 'xreview:done'] });
+  }
+  const unrecognized = 'Unrecognized verdict (use APPROVE or CHANGES_REQUESTED)';
+  for (const words of ['NEEDS_WORK', 'not APPROVE', 'APPROVE_WITH_NOTES', '']) {
+    await check(`unrecognized verdict "${words}" is reported and keeps the request`, `Verdict: ${words} ${head}`, false, {
+      expectVerdict: unrecognized, expectRemoved: ['xreview:done'],
+    });
+  }
+  await check('later unrecognized verdict revokes an approval of the same head', [
+    at(1, verdict), at(2, `Verdict: NEEDS_WORK at ${head}`),
+  ], false, { labels: ['xreview:done'], expectVerdict: unrecognized, expectRemoved: ['xreview:done'] });
+  await check('a corrected verdict after an unrecognized one approves', [
+    at(1, `Verdict: OK at ${head}`), at(2, verdict),
+  ], true);
+  await check('unrecognized verdict about another head is ignored', [
+    at(1, verdict), at(2, `Verdict: NEEDS_WORK at ${other}`),
+  ], true);
+  await check('review body: a verdict line in unknown words without the head is ignored', verdict, true, {
+    reviews: [{ id: 3, commit_id: head, state: 'COMMENTED', submitted_at: '2026-01-03T00:00:00Z', body: 'Verdict: see the comment above' }],
+  });
+  await check('review body: REQUEST_CHANGES revokes', verdict, false, {
+    labels: ['xreview:done'], expectVerdict: 'CHANGES_REQUESTED', expectRemoved: ['xreview:requested', 'xreview:done'],
+    reviews: [{ id: 3, commit_id: head, state: 'COMMENTED', submitted_at: '2026-01-03T00:00:00Z', body: 'Verdict: REQUEST_CHANGES' }],
+  });
+
   await check('a read-only REJECT does not override the App approval', [
     { user: swarm, body: verdict, created_at: '2026-01-01T00:00:00Z' },
     { body: `Verdict: REJECT ${head}`, created_at: '2026-01-02T00:00:00Z' },
