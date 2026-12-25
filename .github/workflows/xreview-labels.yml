@@ -8,6 +8,8 @@
 #    no approval at the head, no merge — for a person merging by hand exactly as for an agent.
 #  - a review claim (`Review in progress at <sha> — Model: … — until <UTC>`, tensor4all-agent-rules#48) is not a
 #    verdict; it becomes one when its comment is edited, which the caller's `issue_comment: edited` trigger re-reads.
+#  - a verdict without a `Rules: tensor4all-agent-rules@<40-hex sha>` line gets a report comment (never a blocked gate;
+#    a quoted or fenced line does not count), tensor4all-agent-rules#66.
 #
 # Consumers must use base-repository context for PR events: pull_request_target instead of pull_request,
 # keeping pull_request_review and issue_comment. A fork's pull_request token is read-only, so writing
@@ -90,6 +92,9 @@ jobs:
                 .map((para) => para.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, "[code]"))
                 .join("\n\n");
             };
+            // A verdict must name the rules revision it read (tensor4all-agent-rules#66); a quoted or fenced line does not count.
+            const rulesLineRe = /^ {0,3}Rules:[ \t]*tensor4all-agent-rules@[0-9a-fA-F]{40}[ \t]*$/m;
+            const hasRulesLine = (text) => rulesLineRe.test(stripFencedBlocks(text));
             // Canonical form is line-start literal `Verdict: ...`; bold and uppercase variants remain accepted for backward compatibility with existing comments.
             const verdictRe = /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?([^\n]*)/gim;
             // The rule's words are APPROVE and CHANGES_REQUESTED. Near spellings (GitHub's own state is "APPROVED") mean
@@ -148,14 +153,14 @@ jobs:
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
             const commentVerdicts = await counted(comments.map((c) => {
               const v = verdictAtHead(c.body);
-              return v ? { at: c.created_at, id: c.id, user: c.user, kind: kindOf(v) } : null;
+              return v ? { at: c.created_at, id: c.id, user: c.user, kind: kindOf(v), hasRules: hasRulesLine(c.body) } : null;
             }).filter(Boolean));
             const reviewVerdicts = await counted(reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
               // A review body names its head through commit_id; an unrecognized line counts only if it names the head too.
               const v = verdictsOf(r.body).filter((m) => kindOf(m) !== UNRECOGNIZED || aboutHead(m[0])).pop();
               const bodyKind = v ? kindOf(v) : null;
               const k = r.state === "APPROVED" ? "APPROVE" : (r.state === "CHANGES_REQUESTED" ? "CHANGES_REQUESTED" : bodyKind);
-              return k ? { at: r.submitted_at, id: r.id, user: r.user, kind: k } : null;
+              return k ? { at: r.submitted_at, id: r.id, user: r.user, kind: k, hasRules: hasRulesLine(r.body) } : null;
             }).filter(Boolean));
             // The newest verdict at this head decides (#3320): by time, then by id. Comment and review ids are
             // separate sequences, so when the newest of each share a timestamp the non-approval wins.
@@ -190,4 +195,24 @@ jobs:
               };
               if (kind && kind !== UNRECOGNIZED) await remove("xreview:requested");
               if (approved) await add("xreview:done"); else await remove("xreview:done");
+            }
+            // Report (never block) a deciding verdict that does not name the rules revision. One bot comment per PR,
+            // updated in place and removed once the line is present; the `verdict at head` status is untouched.
+            const REPORT_MARKER = "<!-- xreview-rules-line-report -->";
+            const reportBody = `${REPORT_MARKER}\nThe verdict at ${head} is missing the rules line:\n\n\`Rules: tensor4all-agent-rules@<40-hex sha>\``;
+            const reportComment = comments.find((c) => c.user?.login === "github-actions[bot]" && String(c.body || "").includes(REPORT_MARKER));
+            try {
+              if (lastVerdict && !lastVerdict.hasRules) {
+                if (reportComment) {
+                  if (reportComment.body !== reportBody) {
+                    await github.rest.issues.updateComment({ owner, repo, comment_id: reportComment.id, body: reportBody });
+                  }
+                } else {
+                  await github.rest.issues.createComment({ owner, repo, issue_number: number, body: reportBody });
+                }
+              } else if (reportComment) {
+                await github.rest.issues.deleteComment({ owner, repo, comment_id: reportComment.id });
+              }
+            } catch (e) {
+              if (e.status !== 404) console.log(`rules report failed: ${e.message}`);
             }

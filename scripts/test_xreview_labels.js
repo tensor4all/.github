@@ -9,6 +9,8 @@ const run = new (Object.getPrototypeOf(async function () {}).constructor)('githu
 const head = '0123456789abcdef0123456789abcdef01234567';
 const other = head.slice(0, 39) + '8';
 const verdict = `Verdict: APPROVE ${head}`;
+const rulesSha = 'abcdef0123456789abcdef0123456789abcdef01';
+const rulesLine = `Rules: tensor4all-agent-rules@${rulesSha}`;
 // A review claim (tensor4all-agent-rules#48): one comment, posted before the review and later edited into the verdict.
 const claim = `Review in progress at ${head} — Model: example/model — until 2026-01-01T00:30Z`;
 
@@ -27,10 +29,12 @@ async function check(name, body, expected, {
   onAddLabels = null,
   onListLabels = null,
   expectAdded = expected,
+  expectReport,
 } = {}) {
   const statuses = [];
   const added = [];
   const removed = [];
+  const reports = [];
   const order = [];
   const github = {
     rest: {
@@ -51,6 +55,9 @@ async function check(name, body, expected, {
           if (onRemoveLabel) await onRemoveLabel(args);
           removed.push(args.name);
         },
+        createComment: async (args) => { reports.push(args.body); },
+        updateComment: async (args) => { reports.push(args.body); },
+        deleteComment: async () => {},
       },
       repos: {
         createCommitStatus: async (args) => { order.push('status'); statuses.push(args); },
@@ -71,6 +78,10 @@ async function check(name, body, expected, {
   assert.equal(order[0], 'status', `${name}: status published before label writes`);
   assert.equal(added.includes('xreview:done'), expectAdded, name);
   assert.deepEqual(removed, expectRemoved, name);
+  if (expectReport !== undefined) {
+    assert.equal(reports.length > 0, expectReport, `${name}: report ${expectReport ? 'present' : 'absent'}`);
+    if (expectReport) assert.ok(reports.every((b) => b.includes('Rules: tensor4all-agent-rules@')), `${name}: report names the missing line`);
+  }
   console.log(`PASS ${name}`);
 }
 
@@ -119,6 +130,9 @@ async function check(name, body, expected, {
     ['rule embedded token: bare APPROVE token with SHA in prose', `We should APPROVE ${head}`, false],
     ['rule fenced: backtick fence with APPROVE line', `\u0060\u0060\u0060\n${verdict}\n\u0060\u0060\u0060`, false],
     ['rule quoted: indented block quote with APPROVE line', `   > ${verdict}`, false],
+    ['rules line present -> no report', `${verdict}\n${rulesLine}`, true, { expectReport: false }],
+    ['rules line absent -> report', verdict, true, { expectReport: true }],
+    ['rules line only in quote or fence -> report', `> ${rulesLine}\n\n~~~text\n${rulesLine}\n~~~\n\n${verdict}`, true, { expectReport: true }],
   ];
   // A change request at the head removes `xreview:done` and names itself in the status.
   const red = (kind) => ({
@@ -126,7 +140,7 @@ async function check(name, body, expected, {
     expectRemoved: ['xreview:requested', 'xreview:done'],
     expectVerdict: kind,
   });
-  for (const [name, body, expected] of cases) await check(name, body, expected);
+  for (const [name, body, expected, options] of cases) await check(name, body, expected, options);
   let total = cases.length;
   for (const args of [
     ['old verdict cannot satisfy later head', verdict, false, { currentHead: other }],
