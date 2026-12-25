@@ -199,7 +199,7 @@ jobs:
             // Report (never block) a deciding verdict that does not name the rules revision. One bot comment per PR,
             // updated in place and removed once the line is present; the `verdict at head` status is untouched.
             const REPORT_MARKER = "<!-- xreview-rules-line-report -->";
-            const reportBody = `${REPORT_MARKER}\nThe verdict at ${head} is missing the rules line:\n\n\`Rules: tensor4all-agent-rules@<40-hex sha>\``;
+            const reportBody = `${REPORT_MARKER}\nThe verdict at ${head} is missing the rules line:\n\n\`Rules: tensor4all-agent-rules@<40-hex sha>\`\n\nThe rule comes from the shared rules repository (https://github.com/tensor4all/tensor4all-agent-rules/issues/66); run \`gh api repos/tensor4all/tensor4all-agent-rules/contents/rules/index.md -H 'Accept: application/vnd.github.raw'\` to read it.`;
             const reportComment = comments.find((c) => c.user?.login === "github-actions[bot]" && String(c.body || "").includes(REPORT_MARKER));
             try {
               if (lastVerdict && !lastVerdict.hasRules) {
