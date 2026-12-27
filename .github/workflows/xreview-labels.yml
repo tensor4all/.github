@@ -11,6 +11,7 @@
 #    verdict; it becomes one when its comment is edited, which the caller's `issue_comment: edited` trigger re-reads.
 #  - a verdict without a `Rules: tensor4all-agent-rules@<40-hex sha>` line gets a report comment (never a blocked gate;
 #    a quoted or fenced line does not count), tensor4all-agent-rules#66.
+#  - a closed or merged PR is left as it is, whatever event arrives; reopening it computes everything again.
 #
 # Consumers must use base-repository context for PR events: pull_request_target instead of pull_request,
 # keeping pull_request_review and issue_comment. A fork's pull_request token is read-only, so writing
@@ -52,6 +53,9 @@ jobs:
             if (!pr) { console.log("not a pull request"); return; }
             const number = pr.number;
             const { data: fresh } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            // A closed or merged PR is a record: editing an old comment on it must not change its labels, status or comments.
+            // `fresh` is read now, so a reopened PR is open here and is computed again.
+            if (fresh.state === "closed") { console.log(`#${number} is closed: nothing to update`); return; }
             const head = fresh.head.sha;
             // Labels are bookkeeping: an unreadable list must not stop the status. Label writes then follow the verdicts alone.
             let names = [];
