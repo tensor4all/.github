@@ -38,7 +38,7 @@ async function check(name, body, expected, {
   const order = [];
   const github = {
     rest: {
-      pulls: { get: async () => ({ data: { head: { sha: currentHead } } }), listReviews: 'reviews' },
+      pulls: { get: async () => ({ data: { state: 'open', head: { sha: currentHead } } }), listReviews: 'reviews' },
       issues: {
         listLabelsOnIssue: async () => {
           if (onListLabels) await onListLabels();
@@ -396,5 +396,24 @@ async function check(name, body, expected, {
     expectAdded: false,
   });
   total += 7;
+  // A closed or merged PR is left as it is: after reading its state, no other API call is made.
+  for (const [name, merged, payload] of [
+    ['comment edited on a merged PR changes nothing', true, plainComment],
+    ['comment edited on a PR closed without merging changes nothing', false, plainComment],
+    ['/xreview-refresh on a merged PR changes nothing', true, { ...plainComment, comment: { body: '/xreview-refresh' } }],
+    ['review event on a merged PR changes nothing', true, { pull_request: { number: 1 } }],
+  ]) {
+    const calls = [];
+    const record = (group) => new Proxy({}, { get: (_, method) => async () => { calls.push(`${group}.${method}`); return { data: [] }; } });
+    const pulls = { get: async () => ({ data: { state: 'closed', merged, head: { sha: head } } }), listReviews: 'reviews' };
+    const github = {
+      rest: { pulls, issues: record('issues'), repos: record('repos') },
+      paginate: async () => { calls.push('paginate'); return []; },
+    };
+    await run(github, { repo: { owner: 'example', repo: 'example' }, payload });
+    assert.deepEqual(calls, [], name);
+    console.log(`PASS ${name}`);
+    total += 1;
+  }
   console.log(`PASS all ${total} xreview cases`);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
