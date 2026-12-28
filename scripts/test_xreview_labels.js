@@ -239,6 +239,39 @@ async function check(name, body, expected, {
     await check(...args);
     total += 1;
   }
+  // An approval at the head sets `xreview:done` without any earlier `xreview:` label; nothing else labels such a PR
+  // (tensor4all-agent-rules#63).
+  const commentEvent = {
+    issue: { number: 1, pull_request: { url: 'https://api.github.com/repos/example/example/pulls/1' } },
+    comment: { body: verdict },
+  };
+  const readOnly = async () => { throw Object.assign(new Error('Resource not accessible by integration'), { status: 403 }); };
+  for (const args of [
+    ['no xreview label: approving comment sets done', verdict, true, { labels: [], payload: commentEvent }],
+    ['no xreview label: native approval sets done', '', true, {
+      labels: [], reviews: [{ commit_id: head, state: 'APPROVED' }],
+    }],
+    ['only unrelated labels: approving comment sets done', verdict, true, { labels: ['bug'], payload: commentEvent }],
+    ['no xreview label: `xreview:requested` is absent (404) and done is still set', verdict, true, {
+      labels: [], payload: commentEvent, expectRemoved: [],
+      onRemoveLabel: async () => { throw Object.assign(new Error('Label does not exist'), { status: 404 }); },
+    }],
+    ['no xreview label: approval of another head sets nothing', verdict, false, { labels: [], currentHead: other }],
+    ['no xreview label: change request sets nothing', `Verdict: CHANGES_REQUESTED ${head}`, false, {
+      labels: [], payload: commentEvent, expectVerdict: 'CHANGES_REQUESTED',
+    }],
+    ['no xreview label: approval by a reader sets nothing', verdict, false, { labels: [], permission: async () => 'read' }],
+    ['no xreview label: failed permission read sets nothing', verdict, false, {
+      labels: [], permission: async () => { throw Object.assign(new Error('Server Error'), { status: 500 }); },
+      expectVerdict: 'Permission check failed',
+    }],
+    ['no xreview label: a token that cannot write labels does not fail the run', verdict, true, {
+      labels: [], onRemoveLabel: readOnly, onAddLabels: readOnly, expectRemoved: [], expectAdded: false,
+    }],
+  ]) {
+    await check(...args);
+    total += 1;
+  }
   // Who may give a verdict. Each author is tried through a comment and through a native review.
   const notFound = async () => { throw Object.assign(new Error('Not Found'), { status: 404 }); };
   const unreadable = async () => { throw Object.assign(new Error('Server Error'), { status: 500 }); };

@@ -5,6 +5,8 @@
 #  - a verdict (review or comment) counts only when its author's permission on the repository verifies;
 #  - `xreview:done` means "approved at this head"; a change request removes it, and so does a push, which leaves the new
 #    head without a verdict (`xreview:requested` then stays);
+#  - an approval at the current head sets `xreview:done` even on a PR that never had an `xreview:` label; without an
+#    approval, a PR that has no `xreview:` label gets none (tensor4all-agent-rules#63);
 #  - the same rule is published as a commit status `verdict at head` on the head commit, so a repository can require it:
 #    no approval at the head, no merge — for a person merging by hand exactly as for an agent.
 #  - a review claim (`Review in progress at <sha> — Model: … — until <UTC>`, tensor4all-agent-rules#48) is not a
@@ -190,7 +192,8 @@ jobs:
             // `xreview:done` without a verdict at this head belongs to an older head. With the list unread, any label may
             // be present, so a stale one is not left behind either.
             const mayHaveDone = labelReadFailed || names.includes("xreview:done");
-            if ((manages || labelReadFailed) && (kind || permissionReadFailed || mayHaveDone)) {
+            // An approval needs no earlier label (tensor4all-agent-rules#63).
+            if ((manages || labelReadFailed || approved) && (kind || permissionReadFailed || mayHaveDone)) {
               const remove = async (name) => {
                 try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); }
                 catch (e) { if (e.status !== 404) console.log(`label remove failed for ${name}: ${e.message}`); }
