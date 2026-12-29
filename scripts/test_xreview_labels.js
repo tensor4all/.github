@@ -30,6 +30,7 @@ async function check(name, body, expected, {
   onListLabels = null,
   expectAdded = expected,
   expectReport,
+  state = 'open',
 } = {}) {
   const statuses = [];
   const added = [];
@@ -38,7 +39,7 @@ async function check(name, body, expected, {
   const order = [];
   const github = {
     rest: {
-      pulls: { get: async () => ({ data: { state: 'open', head: { sha: currentHead } } }), listReviews: 'reviews' },
+      pulls: { get: async () => ({ data: { state, head: { sha: currentHead } } }), listReviews: 'reviews' },
       issues: {
         listLabelsOnIssue: async () => {
           if (onListLabels) await onListLabels();
@@ -429,12 +430,30 @@ async function check(name, body, expected, {
     expectAdded: false,
   });
   total += 7;
-  // A closed or merged PR is left as it is: after reading its state, no other API call is made.
-  for (const [name, merged, payload] of [
-    ['comment edited on a merged PR changes nothing', true, plainComment],
-    ['comment edited on a PR closed without merging changes nothing', false, plainComment],
-    ['/xreview-refresh on a merged PR changes nothing', true, { ...plainComment, comment: { body: '/xreview-refresh' } }],
-    ['review event on a merged PR changes nothing', true, { pull_request: { number: 1 } }],
+  // A closed or merged PR still publishes the status at its head; labels and comments are left as they are.
+  await check('closed PR publishes the approval status without changing labels or comments', verdict, true, {
+    state: 'closed',
+    labels: ['xreview:requested'],
+    expectRemoved: [],
+    expectAdded: false,
+    expectReport: false,
+  });
+  await check('closed PR publishes a change request status without changing labels or comments',
+    `Verdict: CHANGES_REQUESTED ${head}`, false, {
+      state: 'closed',
+      labels: ['xreview:requested', 'xreview:done'],
+      expectRemoved: [],
+      expectAdded: false,
+      expectReport: false,
+      expectVerdict: 'CHANGES_REQUESTED',
+    });
+  total += 2;
+  // A closed or merged PR never changes labels or comments, but still publishes its status.
+  for (const [name, merged, payload, expectStatus] of [
+    ['comment edited on a merged PR changes no label or comment', true, plainComment, false],
+    ['comment edited on a PR closed without merging changes no label or comment', false, plainComment, false],
+    ['/xreview-refresh on a merged PR changes no label or comment but publishes the status', true, { ...plainComment, comment: { body: '/xreview-refresh' } }, true],
+    ['review event on a merged PR changes no label or comment but publishes the status', true, { pull_request: { number: 1 } }, true],
   ]) {
     const calls = [];
     const record = (group) => new Proxy({}, { get: (_, method) => async () => { calls.push(`${group}.${method}`); return { data: [] }; } });
@@ -444,7 +463,9 @@ async function check(name, body, expected, {
       paginate: async () => { calls.push('paginate'); return []; },
     };
     await run(github, { repo: { owner: 'example', repo: 'example' }, payload });
-    assert.deepEqual(calls, [], name);
+    const writes = calls.filter((c) => /\.(addLabels|removeLabel|createComment|updateComment|deleteComment)$/.test(c));
+    assert.deepEqual(writes, [], `${name}: no label or comment writes`);
+    assert.equal(calls.filter((c) => c === 'repos.createCommitStatus').length, expectStatus ? 1 : 0, `${name}: status`);
     console.log(`PASS ${name}`);
     total += 1;
   }
